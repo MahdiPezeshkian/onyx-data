@@ -3,8 +3,8 @@
 package db
 
 import (
-	"github.com/MahdiPezeshkian/Onyx.Data/db/sql/implementation"
-	"github.com/MahdiPezeshkian/Onyx.Data/db/tracking"
+	"github.com/MahdiPezeshkian/onyx-data/db/sql/implementation"
+	"github.com/MahdiPezeshkian/onyx-data/db/tracking"
 
 	"gorm.io/gorm"
 )

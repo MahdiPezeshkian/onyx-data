@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 
-	"github.com/MahdiPezeshkian/Onyx.Data/db"
+	"github.com/MahdiPezeshkian/onyx-data/db"
 
 	"gorm.io/gorm"
 )

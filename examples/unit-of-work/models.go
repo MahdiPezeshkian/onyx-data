@@ -3,7 +3,7 @@ package main
 import (
 	"time"
 
-	"github.com/MahdiPezeshkian/Onyx.Data/entity"
+	"github.com/MahdiPezeshkian/onyx-data/entity"
 )
 
 // Product is a small fictional domain model. Embedding entity.BaseEntity[int]

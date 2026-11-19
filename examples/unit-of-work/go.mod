@@ -9,7 +9,7 @@ go 1.27.0
 require (
 	gorm.io/driver/sqlite v1.6.0
 	gorm.io/gorm v1.31.2
-	github.com/MahdiPezeshkian/Onyx.Data v0.0.0
+	github.com/MahdiPezeshkian/onyx-data v0.0.0
 )
 
 require (
@@ -21,4 +21,4 @@ require (
 
 // Build against the library in this repository instead of a published version.
 // Remove this directive to build against a released version from the module proxy.
-replace github.com/MahdiPezeshkian/Onyx.Data => ../../
+replace github.com/MahdiPezeshkian/onyx-data => ../../

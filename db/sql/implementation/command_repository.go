@@ -3,7 +3,7 @@ package implementation
 import (
 	"context"
 	"errors"
-	. "github.com/MahdiPezeshkian/Onyx.Data/db/sql/contract"
+	. "github.com/MahdiPezeshkian/onyx-data/db/sql/contract"
 	"strings"
 
 	"gorm.io/gorm"

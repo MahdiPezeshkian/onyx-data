@@ -24,8 +24,8 @@ import (
 	"log"
 	"time"
 
-	"github.com/MahdiPezeshkian/Onyx.Data/db/sql/implementation"
-	"github.com/MahdiPezeshkian/Onyx.Data/entity"
+	"github.com/MahdiPezeshkian/onyx-data/db/sql/implementation"
+	"github.com/MahdiPezeshkian/onyx-data/entity"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"

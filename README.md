@@ -9,13 +9,12 @@ It also ships a lightweight specification-based query model (filtering, sorting,
 pagination, and allow-listing), a change tracker, a raw SQL command runner, a
 LINQ-style generic list, and a file-based SQL migration runner.
 
-> **Project status: early, work in progress.** The API is not yet stable. There are
-> no tagged releases, and the module has not been published to a module proxy.
-> Treat this as pre-release software and expect breaking changes.
+> **Project status: early, work in progress.** The API is not yet stable.
+> Expect breaking changes before v1.
 >
 > Active development happens on the **`develop`** branch. The `main` branch only
 > holds this project's introduction. See the
-> [`develop` branch](https://github.com/MahdiPezeshkian/Onyx.Data/tree/develop)
+> [`develop` branch](https://github.com/MahdiPezeshkian/onyx-data/tree/develop)
 > for the source.
 
 ## Key features
@@ -56,17 +55,21 @@ All of the following are implemented in this repository:
 
 ## Installation
 
-No tagged releases exist yet, and the `main` branch intentionally contains only
-the introductory README, so add the module from the `develop` branch:
+To install the development version:
 
 ```sh
-go get github.com/MahdiPezeshkian/Onyx.Data@develop
+go get github.com/MahdiPezeshkian/onyx-data@develop
 ```
 
 `go get` resolves `@develop` to a pseudo-version and records it in your `go.mod`,
-so builds stay reproducible until you update them. Once a tagged release is
-published, prefer the tagged version instead
-(`go get github.com/MahdiPezeshkian/Onyx.Data@vX.Y.Z`).
+so builds stay reproducible until you update them. To pin a release, replace
+`@develop` with the published tag.
+
+**Migrating an existing application:** Change the module prefix in every Go
+import to `github.com/MahdiPezeshkian/onyx-data`, keeping package suffixes such
+as `/db` and `/entity`. Update the dependency path in your `go.mod` (including
+any `replace` directives), select a version that declares the new path, and run
+`go mod tidy`. Package names and APIs are unchanged.
 
 ## Minimal usage
 
@@ -80,9 +83,9 @@ package example
 import (
 	"context"
 
-	"github.com/MahdiPezeshkian/Onyx.Data/db"
-	"github.com/MahdiPezeshkian/Onyx.Data/db/sql/implementation"
-	"github.com/MahdiPezeshkian/Onyx.Data/entity"
+	"github.com/MahdiPezeshkian/onyx-data/db"
+	"github.com/MahdiPezeshkian/onyx-data/db/sql/implementation"
+	"github.com/MahdiPezeshkian/onyx-data/entity"
 
 	"gorm.io/gorm"
 )

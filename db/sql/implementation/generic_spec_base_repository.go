@@ -2,8 +2,8 @@ package implementation
 
 import (
 	"context"
-	. "github.com/MahdiPezeshkian/Onyx.Data/db/sql/contract"
-	"github.com/MahdiPezeshkian/Onyx.Data/db/tracking"
+	. "github.com/MahdiPezeshkian/onyx-data/db/sql/contract"
+	"github.com/MahdiPezeshkian/onyx-data/db/tracking"
 
 	"gorm.io/gorm"
 )

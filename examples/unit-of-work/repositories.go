@@ -1,8 +1,8 @@
 package main
 
 import (
-	"github.com/MahdiPezeshkian/Onyx.Data/db"
-	"github.com/MahdiPezeshkian/Onyx.Data/db/sql/implementation"
+	"github.com/MahdiPezeshkian/onyx-data/db"
+	"github.com/MahdiPezeshkian/onyx-data/db/sql/implementation"
 )
 
 // ReadRepositorySet collects the read-only repositories for the application. Read

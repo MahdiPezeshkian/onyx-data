@@ -1,4 +1,4 @@
-module github.com/MahdiPezeshkian/Onyx.Data
+module github.com/MahdiPezeshkian/onyx-data
 
 go 1.27.0
 

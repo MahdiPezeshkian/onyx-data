@@ -2,12 +2,10 @@
 
 All notable changes to this project will be documented in this file.
 
-This project does not follow a released versioning scheme yet. There are no
-tagged releases, and the repository has no commit history prior to its initial
-publication, so no released versions can be listed. Entries will be added here
-once versioned releases begin.
-
 ## [Unreleased]
+
+The Go module now uses `github.com/MahdiPezeshkian/onyx-data`. Consumers must
+update their import paths and dependency references; package names are unchanged.
 
 The initial, pre-release state of Onyx.Data: the repository and Unit of Work
 layer, specifications, change tracking, the command repository, the entity base

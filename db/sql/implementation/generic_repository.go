@@ -8,8 +8,8 @@ package implementation
 
 import (
 	"context"
-	"github.com/MahdiPezeshkian/Onyx.Data/db/tracking"
-	genericlist "github.com/MahdiPezeshkian/Onyx.Data/genericlist"
+	"github.com/MahdiPezeshkian/onyx-data/db/tracking"
+	genericlist "github.com/MahdiPezeshkian/onyx-data/genericlist"
 
 	"gorm.io/gorm"
 )
