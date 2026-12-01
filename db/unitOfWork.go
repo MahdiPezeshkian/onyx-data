@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 
-	// "github.com/MahdiPezeshkian/onyx-data/db/sql/contract"
 	"github.com/MahdiPezeshkian/onyx-data/db/tracking"
-
-	// "reflect"
+	"github.com/MahdiPezeshkian/onyx-data/entity"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -29,6 +27,7 @@ type UnitOfWork[R any, W any] struct {
 
 	writeFactory func(RepositoryContext) W
 	readFactory  func(RepositoryContext) R
+	dispatcher   EventDispatcher
 
 	// WriteRepositories and ReadRepositories hold the aggregates built by the factories.
 	WriteRepositories W
@@ -53,6 +52,12 @@ func NewUnitOfWork[R any, W any](
 	return uow
 }
 
+// UseDispatcher sets the publisher used after a successful Commit.
+// Begin copies it onto the transactional unit of work.
+func (u *UnitOfWork[R, W]) UseDispatcher(d EventDispatcher) {
+	u.dispatcher = d
+}
+
 // Begin opens a new transaction and returns a unit of work bound to it, with a fresh
 // change tracker enabled. The receiver is left unchanged, so the same base unit of
 // work can start further transactions. Callers must Commit or Rollback the returned
@@ -68,6 +73,7 @@ func (u *UnitOfWork[R, W]) Begin() *UnitOfWork[R, W] {
 		tracking:      true,
 		readFactory:   u.readFactory,
 		writeFactory:  u.writeFactory,
+		dispatcher:    u.dispatcher,
 	}
 
 	nu.initRepositories()
@@ -114,12 +120,18 @@ func (u *UnitOfWork[R, W]) GetWriteRepository() *W {
 // updates are persisted as saves. Any failure rolls the transaction back and returns
 // the error. Commit requires a tracking unit of work created by Begin; otherwise it
 // returns an error.
+//
+// After the database transaction commits, domain events on the roots are handed to
+// the EventDispatcher set with UseDispatcher. Events are cleared only when dispatch
+// succeeds. With no dispatcher, events stay on the aggregates.
 func (u *UnitOfWork[R, W]) Commit(ctx context.Context, roots ...any) (err error) {
 	if !u.tracking || u.tx == nil || u.changeTracker == nil {
 		return errors.New("can not save without transaction")
 	}
 
 	total := 0
+	var raised []entity.Event
+	var holders []any
 
 	for _, root := range roots {
 		chgs, err := u.changeTracker.Track(root)
@@ -177,32 +189,27 @@ func (u *UnitOfWork[R, W]) Commit(ctx context.Context, roots ...any) (err error)
 			}
 		}
 
-		// v := reflect.ValueOf(root)
-
-		// eventsField := v.FieldByName("Events")
-		// if eventsField.IsValid() && eventsField.CanInterface() {
-		// 	events, ok := eventsField.Interface().([]contract.Event)
-		// 	if ok && len(events) > 0 {
-		// 		for _, event := range events {
-		// 			_ = event
-		// 			// asynq.Enqueue(event)
-		// 		}
-
-		// 		clearMethod := v.MethodByName("ClearEvents")
-		// 		if clearMethod.IsValid() && clearMethod.CanInterface() {
-		// 			clearMethod.Call(nil)
-		// 		}
-		// 	}
-		// }
+		if events := domainEvents(root); len(events) > 0 {
+			raised = append(raised, events...)
+			holders = append(holders, root)
+		}
 	}
 
 	if err := u.tx.Commit().Error; err != nil {
 		_ = u.Rollback()
 		return err
 	}
-
 	u.Dispose()
 	_ = total
+
+	if u.dispatcher != nil && len(raised) > 0 {
+		if err := u.dispatcher.Dispatch(ctx, raised); err != nil {
+			return err
+		}
+		for _, root := range holders {
+			clearDomainEvents(root)
+		}
+	}
 	return nil
 }
 

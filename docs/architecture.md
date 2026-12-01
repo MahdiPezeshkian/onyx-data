@@ -64,6 +64,10 @@ Key points:
 - `Begin` builds a fresh change tracker, so snapshots are per transaction.
 - `Commit` disposes the transaction on success. `EnsureRollback` is therefore safe
   to use with `defer` even after a successful commit.
+- `UseDispatcher` sets an `EventDispatcher`. `Begin` copies it. After the database
+  commit succeeds, `Commit` publishes `entity.Event` values found on the roots and
+  clears them only when dispatch succeeds. With no dispatcher, events stay on the
+  aggregates. Dispatch runs outside the transaction.
 
 ## Change tracking
 
