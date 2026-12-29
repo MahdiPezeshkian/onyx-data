@@ -329,6 +329,11 @@ func TestLogging(t *testing.T) {
 	db, script := mockDB(t)
 	expectState(script, appliedRows(t)[:1]...)
 	expectUp(script, 2, nil)
+	// Ensure measurable elapsed duration even on platforms with coarse timer ticks.
+	script.steps[len(script.steps)-3].run = func(context.Context) error {
+		time.Sleep(time.Millisecond)
+		return nil
+	}
 	var events []Event
 	logger := LoggerFunc(func(_ context.Context, event Event) { events = append(events, event) })
 	requireOK(t, NewMigrator(db, testSource(), WithLogger(logger)).Up(context.Background()))

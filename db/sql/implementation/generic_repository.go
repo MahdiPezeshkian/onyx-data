@@ -8,10 +8,20 @@ package implementation
 
 import (
 	"context"
+	"time"
+
+	"github.com/MahdiPezeshkian/onyx-data/db/sql/contract"
 	"github.com/MahdiPezeshkian/onyx-data/db/tracking"
 	genericlist "github.com/MahdiPezeshkian/onyx-data/genericlist"
 
 	"gorm.io/gorm"
+)
+
+// Compile-time assertions that both GenericRepository and ReadOnlyRepository
+// satisfy contract.ReadRepository.
+var (
+	_ contract.ReadRepository[any] = (*GenericRepository[any])(nil)
+	_ contract.ReadRepository[any] = (*ReadOnlyRepository[any])(nil)
 )
 
 // GenericRepository is a repository for entities of type T. It embeds
@@ -23,35 +33,29 @@ import (
 // repositories pass a nil tracker and load entities without tracking.
 type GenericRepository[T any] struct {
 	GenericSpecBaseRepository[T]
-	// tx            *gorm.DB
 	changeTracker *tracking.ChangeTracker
 }
 
 // NewRepository builds a repository over tx. Pass a non-nil ct to enable change
 // tracking of loaded entities.
 func NewRepository[T any](tx *gorm.DB, ct *tracking.ChangeTracker) *GenericRepository[T] {
+	return NewRepositoryWithOptions[T](tx, ct, RepoOptions{})
+}
+
+// NewRepositoryWithOptions builds a repository over tx with explicit options.
+func NewRepositoryWithOptions[T any](tx *gorm.DB, ct *tracking.ChangeTracker, opts RepoOptions) *GenericRepository[T] {
 	return &GenericRepository[T]{
-		// tx:                        tx,
 		changeTracker:             ct,
-		GenericSpecBaseRepository: GenericSpecBaseRepository[T]{tx: tx, changeTracker: ct},
+		GenericSpecBaseRepository: *NewGenericSpecBaseRepositoryWithOptions[T](tx, ct, opts),
 	}
 }
 
 // GetAllAsList returns all entities as a genericlist.List. Loaded entities are
 // recorded with the change tracker when one is configured.
 func (r *GenericRepository[T]) GetAllAsList(ctx context.Context) (genericlist.List[T, []T], error) {
-	var entities []T
-
-	if err := r.tx.WithContext(ctx).Find(&entities).Error; err != nil {
+	entities, err := r.GetAll(ctx)
+	if err != nil {
 		return genericlist.List[T, []T]{}, err
-	}
-
-	if r.changeTracker != nil {
-		for i := range entities {
-			if err := r.changeTracker.Before(&entities[i]); err != nil {
-				return genericlist.List[T, []T]{}, err
-			}
-		}
 	}
 	return *genericlist.New(entities), nil
 }
@@ -61,7 +65,10 @@ func (r *GenericRepository[T]) GetAllAsList(ctx context.Context) (genericlist.Li
 func (r *GenericRepository[T]) GetAll(ctx context.Context) ([]T, error) {
 	var entities []T
 
-	if err := r.tx.WithContext(ctx).Find(&entities).Error; err != nil {
+	callCtx, cancel := applyTimeout(ctx, r.opts.DefaultTimeout)
+	defer cancel()
+
+	if err := r.baseDB(callCtx).Find(&entities).Error; err != nil {
 		return nil, err
 	}
 
@@ -80,7 +87,10 @@ func (r *GenericRepository[T]) GetAll(ctx context.Context) ([]T, error) {
 func (r *GenericRepository[T]) GetByID(ctx context.Context, id any) (*T, error) {
 	var entity T
 
-	if err := r.tx.WithContext(ctx).First(&entity, "id = ?", id).Error; err != nil {
+	callCtx, cancel := applyTimeout(ctx, r.opts.DefaultTimeout)
+	defer cancel()
+
+	if err := r.baseDB(callCtx).First(&entity, "id = ?", id).Error; err != nil {
 		return nil, err
 	}
 
@@ -92,31 +102,80 @@ func (r *GenericRepository[T]) GetByID(ctx context.Context, id any) (*T, error) 
 	return &entity, nil
 }
 
-// Delete removes the entity with the given id. The delete is soft or hard according to
-// the model's GORM configuration.
+// Delete removes the entity with the given id. When RequireTxForWrites is
+// enabled on a write repository outside an active transaction, Delete returns
+// contract.ErrNoTransaction. Delete policy respects DeletePolicyProvider on T
+// before falling back to RepoOptions.DefaultDeletePolicy.
 func (r *GenericRepository[T]) Delete(ctx context.Context, id any) error {
+	if r.opts.RequireTxForWrites && !r.opts.InTx {
+		return contract.ErrNoTransaction
+	}
+
+	callCtx, cancel := applyTimeout(ctx, r.opts.DefaultTimeout)
+	defer cancel()
+
 	var entity T
-	return r.tx.WithContext(ctx).Delete(&entity, id).Error
+	policy := r.opts.DefaultDeletePolicy
+	if provider, ok := any(&entity).(contract.DeletePolicyProvider); ok {
+		policy = provider.DeletePolicy()
+	}
+
+	if r.opts.SoftDeleteEnabled && policy == contract.DeletePolicySoft {
+		flagCol := r.opts.FlagColumn
+		if flagCol == "" {
+			flagCol = "is_deleted"
+		}
+		tsCol := r.opts.TimestampColumn
+		if tsCol == "" {
+			tsCol = "deleted_at"
+		}
+		stmt := &gorm.Statement{DB: r.tx}
+		if err := stmt.Parse(&entity); err != nil {
+			return err
+		}
+		if _, hasFlag := stmt.Schema.FieldsByDBName[flagCol]; !hasFlag {
+			return r.baseDB(callCtx).Delete(&entity, id).Error
+		}
+		clock := r.opts.Clock
+		if clock == nil {
+			clock = func() time.Time { return time.Now().UTC() }
+		}
+		now := clock()
+		updates := map[string]any{
+			flagCol: true,
+		}
+		if _, hasTS := stmt.Schema.FieldsByDBName[tsCol]; hasTS {
+			updates[tsCol] = now
+		}
+		if _, hasUpdated := stmt.Schema.FieldsByDBName["updated_at"]; hasUpdated {
+			updates["updated_at"] = now
+		}
+		return r.baseDB(callCtx).Model(&entity).Where("id = ?", id).Updates(updates).Error
+	}
+
+	return r.baseDB(callCtx).Delete(&entity, id).Error
 }
 
 // GetByIDWithPreload returns the entity with the given id after preloading the named
-// association paths, or an error if no row matches. The loaded entity is recorded with
-// the change tracker when one is configured.
+// association paths, or an error if no row matches. Loaded preloads are passed to
+// the change tracker so orphan child detection knows which relations were loaded.
 func (r *GenericRepository[T]) GetByIDWithPreload(ctx context.Context, id any, preloads ...string) (*T, error) {
 	var entity T
 
-	tx := r.tx
+	callCtx, cancel := applyTimeout(ctx, r.opts.DefaultTimeout)
+	defer cancel()
 
+	tx := r.baseDB(callCtx)
 	for _, p := range preloads {
 		tx = tx.Preload(p)
 	}
 
-	if err := tx.WithContext(ctx).First(&entity, "id = ?", id).Error; err != nil {
+	if err := tx.First(&entity, "id = ?", id).Error; err != nil {
 		return nil, err
 	}
 
 	if r.changeTracker != nil {
-		if err := r.changeTracker.Before(&entity); err != nil {
+		if err := r.changeTracker.Before(&entity, preloads...); err != nil {
 			return nil, err
 		}
 	}

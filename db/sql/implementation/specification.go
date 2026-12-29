@@ -78,15 +78,18 @@ type FieldConfig struct {
 }
 
 // RequestConfig is the allow-list that constrains a query. Fields maps request field
-// names to their configuration; filters, sorts, or sort fields outside this map are
-// rejected or ignored. MaxPageSize caps the page size when positive. DefaultSorts
-// applies when the request supplies no sorts. MandatoryFilter is ANDed with the
-// user-supplied filter so callers can enforce access-scoping conditions.
+// names to their configuration; filters outside this map fail closed when strict
+// mode is enabled (the default). MaxPageSize caps the page size when positive.
+// DefaultSorts applies when the request supplies no sorts. MandatoryFilter is ANDed
+// with the user-supplied filter so callers can enforce access-scoping conditions.
 type RequestConfig struct {
 	Fields          map[string]FieldConfig
 	MaxPageSize     int
 	DefaultSorts    []Sort
 	MandatoryFilter *FilterGroup
+	// Strict controls fail-closed behavior on invalid filter fields or operators.
+	// Nil defaults to true (fail-closed via db.AddError).
+	Strict *bool
 }
 
 /* ============================
@@ -152,17 +155,42 @@ type FilterSpecification[T any] struct {
 	req      Request
 	cfg      *RequestConfig
 	preloads []string
+	strict   *bool
 }
 
 // NewSpec builds a specification for req, validated against cfg. cfg may be nil, in
 // which case Apply leaves the query untouched. preloads are the association paths
-// returned by Preloads.
+// returned by Preloads. Strict filter validation is enabled by default.
 func NewSpec[T any](req Request, cfg *RequestConfig, preloads ...string) *FilterSpecification[T] {
 	return &FilterSpecification[T]{
 		req:      req,
 		cfg:      cfg,
 		preloads: preloads,
 	}
+}
+
+// WithStrict explicitly enables or disables fail-closed filter validation on
+// this specification, overriding RequestConfig.Strict and repository defaults.
+func (s *FilterSpecification[T]) WithStrict(strict bool) *FilterSpecification[T] {
+	s.strict = &strict
+	return s
+}
+
+func (s *FilterSpecification[T]) isStrict(db *gorm.DB) bool {
+	if s.strict != nil {
+		return *s.strict
+	}
+	if s.cfg != nil && s.cfg.Strict != nil {
+		return *s.cfg.Strict
+	}
+	if db != nil {
+		if v, ok := db.Get(strictFilterSpecSettingKey); ok {
+			if b, ok := v.(bool); ok {
+				return b
+			}
+		}
+	}
+	return true
 }
 
 // Preloads returns the association paths configured for this specification.
@@ -178,8 +206,11 @@ func (s *FilterSpecification[T]) RawQuery() (string, []any) {
 
 // Apply merges the mandatory filter with the request filter, then applies filtering,
 // sorting, and pagination to db. Page defaults to 1 and page size to 10, capped by
-// MaxPageSize when it is positive. Sort fields that are not allow-listed are skipped,
-// and a filter build error leaves the query unfiltered rather than returning an error.
+// MaxPageSize when it is positive.
+//
+// When strict mode is enabled (default), any disallowed field or operator attaches
+// an error to db via db.AddError(err) so the query fails closed and never runs
+// unfiltered or without MandatoryFilter.
 func (s *FilterSpecification[T]) Apply(db *gorm.DB) *gorm.DB {
 	cfg := s.cfg
 	if cfg == nil {
@@ -202,12 +233,29 @@ func (s *FilterSpecification[T]) Apply(db *gorm.DB) *gorm.DB {
 
 	offset := (page - 1) * pageSize
 
-	/* ----- 2) Filters ----- */
+	/* ----- 2) Filters (fail-closed) ----- */
+	strict := s.isStrict(db)
 	finalFilter := mergeWithMandatory(s.req.Filter, cfg.MandatoryFilter)
 
 	if hasFilters(finalFilter) {
 		sql, args, err := s.buildGroup(finalFilter)
-		if err == nil && sql != "" {
+		if err != nil {
+			if strict {
+				_ = db.AddError(err)
+				return db
+			}
+			// Even in legacy non-strict mode, never silently drop MandatoryFilter.
+			if cfg.MandatoryFilter != nil && hasFilters(*cfg.MandatoryFilter) {
+				mSQL, mArgs, mErr := s.buildGroup(*cfg.MandatoryFilter)
+				if mErr != nil {
+					_ = db.AddError(mErr)
+					return db
+				}
+				if mSQL != "" {
+					db = db.Where(mSQL, mArgs...)
+				}
+			}
+		} else if sql != "" {
 			db = db.Where(sql, args...)
 		}
 	}

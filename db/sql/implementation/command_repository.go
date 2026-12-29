@@ -3,17 +3,28 @@ package implementation
 import (
 	"context"
 	"errors"
-	. "github.com/MahdiPezeshkian/onyx-data/db/sql/contract"
+	"regexp"
 	"strings"
+	"time"
 
+	"github.com/MahdiPezeshkian/onyx-data/db/sql/contract"
 	"gorm.io/gorm"
 )
 
-// CommandBaseRepository executes raw SQL update commands on a transaction handle. It
-// performs no transaction management itself: the supplied *gorm.DB determines whether
-// the command joins an existing transaction.
+var (
+	updatePrefixRe      = regexp.MustCompile(`(?i)^\s*update\s+`)
+	setKeywordRe        = regexp.MustCompile(`(?i)\bset\b`)
+	whereKeywordRe      = regexp.MustCompile(`(?i)\bwhere\b`)
+	forbiddenUpdateKwRe = regexp.MustCompile(`(?i)\b(delete|truncate|drop|alter|create|insert|grant|revoke|exec|execute|copy|call|do)\b`)
+)
+
+// CommandBaseRepository executes validated, parameterized raw SQL UPDATE
+// commands on a transaction handle.
 type CommandBaseRepository struct {
-	tx *gorm.DB
+	tx             *gorm.DB
+	requireTx      bool
+	inTx           bool
+	defaultTimeout time.Duration
 }
 
 // NewCommandRepository builds a command repository that runs statements on tx.
@@ -23,72 +34,83 @@ func NewCommandRepository(tx *gorm.DB) *CommandBaseRepository {
 	}
 }
 
-// ApplyUpdateCommand validates and executes the UPDATE statement returned by command
-// and reports the number of affected rows. It returns an error if the query is empty,
-// fails validation, or the execution fails. The command and its arguments are passed
-// to the database as a parameterized statement.
-func (c *CommandBaseRepository) ApplyUpdateCommand(
-	ctx context.Context,
-	command Command,
-) (rowsAffected int64, err error) {
-
-	query, args := command.RawUpdateQuery()
-	if query == "" {
-		err = errors.New("empty command query")
-		return
+// NewCommandRepositoryWithOptions builds a command repository configured with
+// safety and timeout options from UnitOfWork.
+func NewCommandRepositoryWithOptions(tx *gorm.DB, opts RepoOptions) *CommandBaseRepository {
+	return &CommandBaseRepository{
+		tx:             tx,
+		requireTx:      opts.RequireTxForWrites,
+		inTx:           opts.InTx,
+		defaultTimeout: opts.DefaultTimeout,
 	}
-
-	err = validateUpdateQuery(query)
-	if err != nil {
-		return
-	}
-
-	res := c.tx.
-		WithContext(ctx).
-		Exec(query, args...)
-
-	if res.Error != nil {
-		err = res.Error
-		return
-	}
-
-	rowsAffected = res.RowsAffected
-	return
 }
 
-// validateUpdateQuery rejects anything that is not a single UPDATE statement with a
-// WHERE clause: the query must start with "update", must not contain the forbidden
-// keywords (delete, truncate, drop, alter, create), and must have its "where" after
-// its "set". Keyword matching is textual, so it is a guardrail rather than a full SQL
-// parser.
-func validateUpdateQuery(query string) error {
-	q := strings.TrimSpace(strings.ToLower(query))
+// ApplyUpdateCommand validates and executes the UPDATE statement returned by
+// command and reports the number of affected rows. When RequireTxForWrites is
+// enabled and no transaction is active, it returns contract.ErrNoTransaction.
+func (c *CommandBaseRepository) ApplyUpdateCommand(
+	ctx context.Context,
+	command contract.Command,
+) (rowsAffected int64, err error) {
+	if c.requireTx && !c.inTx {
+		return 0, contract.ErrNoTransaction
+	}
+	if command == nil {
+		return 0, errors.New("command must not be nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
-	if !strings.HasPrefix(q, "update ") {
+	query, args := command.RawUpdateQuery()
+	if strings.TrimSpace(query) == "" {
+		return 0, errors.New("empty command query")
+	}
+
+	if err = validateUpdateQuery(query); err != nil {
+		return 0, err
+	}
+
+	callCtx, cancel := applyTimeout(ctx, c.defaultTimeout)
+	defer cancel()
+
+	res := c.tx.WithContext(callCtx).Exec(query, args...)
+	if res.Error != nil {
+		return 0, res.Error
+	}
+
+	return res.RowsAffected, nil
+}
+
+// validateUpdateQuery enforces a single parameterized UPDATE statement with a
+// non-empty WHERE clause. It rejects multi-statement queries (';'), SQL
+// comments ('--', '/*', '*/'), and destructive/DDL keywords using whole-word
+// matching (so column names like is_deleted or created_at remain allowed).
+func validateUpdateQuery(query string) error {
+	trimmed := strings.TrimSpace(query)
+	if trimmed == "" {
+		return errors.New("empty command query")
+	}
+	if strings.Contains(trimmed, ";") {
+		return errors.New("multi-statement queries (';') are not allowed")
+	}
+	if strings.Contains(trimmed, "--") || strings.Contains(trimmed, "/*") || strings.Contains(trimmed, "*/") {
+		return errors.New("SQL comments are not allowed in update commands")
+	}
+	if !updatePrefixRe.MatchString(trimmed) {
 		return errors.New("only UPDATE queries are allowed")
 	}
-
-	forbidden := []string{
-		" delete ",
-		" truncate ",
-		" drop ",
-		" alter ",
-		" create ",
+	if forbiddenUpdateKwRe.MatchString(trimmed) {
+		return errors.New("forbidden sql keyword detected")
 	}
 
-	for _, f := range forbidden {
-		if strings.Contains(q, f) {
-			return errors.New("forbidden sql keyword detected")
-		}
-	}
-
-	// WHERE must exist and must be after SET
-	// WHERE must exist and must be after SET
-	whereIdx := strings.Index(q, "where ")
-	setIdx := strings.Index(q, "set ")
-
-	if setIdx == -1 || whereIdx == -1 || whereIdx < setIdx {
+	setLoc := setKeywordRe.FindStringIndex(trimmed)
+	whereLoc := whereKeywordRe.FindStringIndex(trimmed)
+	if setLoc == nil || whereLoc == nil || whereLoc[0] < setLoc[1] {
 		return errors.New("UPDATE query must contain a WHERE clause")
+	}
+	if strings.TrimSpace(trimmed[whereLoc[1]:]) == "" {
+		return errors.New("UPDATE query WHERE clause must not be empty")
 	}
 
 	return nil

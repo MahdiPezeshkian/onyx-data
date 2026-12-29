@@ -22,6 +22,15 @@ type Migration struct {
 	DownSQL string
 }
 
+// ValidateSource discovers and validates every SQL migration file in the
+// migrator's fs.FS source without touching a database. It verifies filename
+// syntax, version ordering, paired .up.sql/.down.sql files, non-empty SQL, and
+// absence of duplicate or conflicting names — ideal for unit testing embed.FS
+// migration sets.
+func (m *Migrator) ValidateSource() ([]Migration, error) {
+	return m.loadMigrations()
+}
+
 func (m *Migrator) loadMigrations() ([]Migration, error) { return m.readMigrations(false) }
 
 // Status tolerates incomplete pairs so operators can inspect missing files.

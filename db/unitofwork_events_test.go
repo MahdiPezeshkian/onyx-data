@@ -8,8 +8,7 @@ import (
 	"time"
 
 	"github.com/MahdiPezeshkian/onyx-data/entity"
-	"gorm.io/driver/sqlite"
-	"gorm.io/gorm"
+	"github.com/MahdiPezeshkian/onyx-data/testkit"
 )
 
 type sampleAggregate struct {
@@ -28,11 +27,15 @@ func (e sampleEvent) OccurredAt() time.Time { return e.At }
 func (e sampleEvent) EventID() string       { return e.ID }
 
 type recordingDispatcher struct {
-	events []entity.Event
-	err    error
+	events   []entity.Event
+	err      error
+	onCalled func()
 }
 
 func (r *recordingDispatcher) Dispatch(_ context.Context, events []entity.Event) error {
+	if r.onCalled != nil {
+		r.onCalled()
+	}
 	if r.err != nil {
 		return r.err
 	}
@@ -41,15 +44,17 @@ func (r *recordingDispatcher) Dispatch(_ context.Context, events []entity.Event)
 }
 
 func TestCommitDispatchesAndClears(t *testing.T) {
-	gdb := openTestDB(t)
-	if err := gdb.AutoMigrate(&sampleAggregate{}); err != nil {
-		t.Fatal(err)
-	}
+	gdb, rec := testkit.NewTxRecorderDB(t)
 
 	agg := sampleAggregate{BaseEntity: entity.Initial("w-1"), Name: "one"}
 	agg.AddEvent(sampleEvent{ID: "e-1", Name: "widget.created", At: time.Now().UTC()})
 
-	bus := &recordingDispatcher{}
+	dispatchedAfterCommit := false
+	bus := &recordingDispatcher{
+		onCalled: func() {
+			dispatchedAfterCommit = rec.Commits == 1
+		},
+	}
 	uow := NewUnitOfWork[struct{}, struct{}](gdb, nil, nil)
 	uow.UseDispatcher(bus)
 	tx := uow.Begin()
@@ -62,21 +67,20 @@ func TestCommitDispatchesAndClears(t *testing.T) {
 	if len(agg.Events) != 0 {
 		t.Fatalf("events not cleared: %#v", agg.Events)
 	}
-
-	var stored sampleAggregate
-	if err := gdb.First(&stored, "id = ?", "w-1").Error; err != nil {
-		t.Fatal(err)
+	if !dispatchedAfterCommit {
+		t.Fatal("expected dispatcher to run strictly after database commit")
 	}
-	if stored.Name != "one" {
-		t.Fatalf("row = %+v", stored)
+	if rec.Begins != 1 || rec.Commits != 1 || rec.Rollbacks != 0 {
+		t.Fatalf("unexpected tx counts: begins=%d commits=%d rollbacks=%d", rec.Begins, rec.Commits, rec.Rollbacks)
+	}
+	if len(rec.Execs) == 0 || !strings.Contains(rec.Execs[0].Query, `INSERT INTO "sample_aggregates"`) {
+		t.Fatalf("expected INSERT into sample_aggregates, got %+v", rec.Execs)
 	}
 }
 
 func TestCommitKeepsEventsWhenDispatchFails(t *testing.T) {
-	gdb := openTestDB(t)
-	if err := gdb.AutoMigrate(&sampleAggregate{}); err != nil {
-		t.Fatal(err)
-	}
+	gdb, rec := testkit.NewTxRecorderDB(t)
+
 	agg := sampleAggregate{BaseEntity: entity.Initial("w-2"), Name: "two"}
 	agg.AddEvent(sampleEvent{ID: "e-2", Name: "widget.created", At: time.Now().UTC()})
 
@@ -91,20 +95,14 @@ func TestCommitKeepsEventsWhenDispatchFails(t *testing.T) {
 	if len(agg.Events) != 1 {
 		t.Fatalf("events cleared on failure: %#v", agg.Events)
 	}
-	var n int64
-	if err := gdb.Model(&sampleAggregate{}).Where("id = ?", "w-2").Count(&n).Error; err != nil {
-		t.Fatal(err)
-	}
-	if n != 1 {
-		t.Fatalf("row missing after dispatch failure, count=%d", n)
+	if rec.Commits != 1 || rec.Rollbacks != 0 {
+		t.Fatalf("database transaction must remain committed on dispatch failure: commits=%d rollbacks=%d", rec.Commits, rec.Rollbacks)
 	}
 }
 
 func TestCommitWithoutDispatcherLeavesEvents(t *testing.T) {
-	gdb := openTestDB(t)
-	if err := gdb.AutoMigrate(&sampleAggregate{}); err != nil {
-		t.Fatal(err)
-	}
+	gdb, rec := testkit.NewTxRecorderDB(t)
+
 	agg := sampleAggregate{BaseEntity: entity.Initial("w-3"), Name: "three"}
 	agg.AddEvent(sampleEvent{ID: "e-3", Name: "widget.created", At: time.Now().UTC()})
 
@@ -116,20 +114,7 @@ func TestCommitWithoutDispatcherLeavesEvents(t *testing.T) {
 	if len(agg.Events) != 1 {
 		t.Fatal("nil dispatcher should leave events in place")
 	}
-}
-
-func openTestDB(t *testing.T) *gorm.DB {
-	t.Helper()
-	name := strings.ReplaceAll(t.Name(), "/", "_")
-	gdb, err := gorm.Open(sqlite.Open("file:"+name+"?mode=memory&cache=shared"), &gorm.Config{})
-	if err != nil {
-		t.Fatal(err)
+	if rec.Commits != 1 {
+		t.Fatalf("expected 1 commit, got %d", rec.Commits)
 	}
-	sqlDB, err := gdb.DB()
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB.SetMaxOpenConns(1)
-	t.Cleanup(func() { _ = sqlDB.Close() })
-	return gdb
 }
