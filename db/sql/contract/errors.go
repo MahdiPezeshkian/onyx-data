@@ -24,3 +24,31 @@ var (
 	// FailClosedWithoutTenant and no tenant id is present in context.
 	ErrTenantRequired = errors.New("onyx-data: tenant id is required in context")
 )
+
+type sqlStater interface {
+	SQLState() string
+}
+
+// SQLState extracts the SQLSTATE code from err by inspecting the error chain
+// for any error implementing interface{ SQLState() string } (such as
+// *pgconn.PgError), without depending on any database driver. It returns ""
+// when err is nil or no matching error is present.
+func SQLState(err error) string {
+	if err == nil {
+		return ""
+	}
+	var target sqlStater
+	if errors.As(err, &target) {
+		return target.SQLState()
+	}
+	return ""
+}
+
+// IsSQLState reports whether err carries the given non-empty SQLSTATE code.
+// It returns false when err is nil or code is empty.
+func IsSQLState(err error, code string) bool {
+	if err == nil || code == "" {
+		return false
+	}
+	return SQLState(err) == code
+}

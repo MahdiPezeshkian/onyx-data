@@ -2,7 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.3.1]
+
+### Added
+
+- Driver-agnostic SQLSTATE and unique-constraint error inspection helpers:
+  `SQLState` and `IsSQLState` (in `db/sql/contract`, re-exported from `db`) and
+  `db.IsUniqueViolation` (matching `gorm.ErrDuplicatedKey` and SQLSTATE `23505`).
+
+## [0.3.0] - 2026-12-28
 
 ### Added
 
